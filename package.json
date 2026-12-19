@@ -1,6 +1,6 @@
 {
   "name": "fennoa-agentic",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "MCP server exposing the Fennoa Accounting API as agent tools",
   "type": "module",
   "main": "dist/index.js",
@@ -10,14 +10,23 @@
   "scripts": {
     "build": "tsc",
     "dev": "tsx src/index.ts",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "test": "npm run build && node test/e2e.mjs",
+    "format": "prettier --write src test"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.0"
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^4.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "prettier": "^3.10.3",
     "tsx": "^4.19.0",
     "typescript": "^5.8.0"
-  }
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "author": "Riverhill Ltd"
 }

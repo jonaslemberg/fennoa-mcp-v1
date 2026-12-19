@@ -1,209 +1,70 @@
-# fennoa-agentic
+# fennoa-agentic (Riverhill fork)
 
-Fennoa Accounting API as agent tools — three ways to use [Fennoa's accounting API](https://tietopankki.fennoa.com/api-accounting) from AI agents and CLI tools.
+MCP server exposing **every Fennoa API v1 endpoint** — accounting, purchase invoices, sales invoices,
+customers and dimensions — as tools for Claude Code, Claude Desktop and other MCP clients.
 
-| Approach | Best for |
-|---|---|
-| [Plugin / Marketplace](#plugin--marketplace-install) | Easiest install — one command in Claude Code |
-| [MCP Server](#a--mcp-server) | Claude Code, Claude Desktop, VS Code — structured tool calls |
-| [Bash wrapper](#b--bash-wrapper) | Terminal, scripts, CI/CD — no Node.js runtime needed |
-| [Claude Code Skill](#c--claude-code-skill) | Ad hoc queries from Claude Code — no config needed |
+Forked from [ljack/fennoa-agentic](https://github.com/ljack/fennoa-agentic) (MIT). Changes in this fork:
+Fennoa's real auth scheme (HTTP Basic, API user + API key) and URL layout (`/api/<module>/…`), strict
+HTTP error handling, fixed attachment upload, local validation of journal entries, URL encoding,
+full coverage of the purchases / sales / customer / dimension modules, aggregate helpers
+(`get_ledger_all`, `get_open_purchase_invoices`), read-only annotations, writes gated behind a flag,
+and an end-to-end test suite.
 
-## Plugin / Marketplace install
-
-The fastest way to get started from Claude Code:
-
-```
-/plugin marketplace add ljack/fennoa-agentic
-```
-
-Then install the plugin:
-
-```
-/plugin install fennoa
-```
-
-This gives you the `/fennoa` skill immediately — no manual file copying needed.
-
-To install via CLI instead:
+## Setup
 
 ```bash
-claude plugin install fennoa@ljack/fennoa-agentic
+npm install && npm run build
 ```
 
-## Prerequisites
+Create a Fennoa API user: **Fennoa → Käyttäjät → Luo uusi API-käyttäjä** (needs admin rights; the
+read-only *Tilintarkastaja* role is enough for all `get_*` tools). The API user and API key are shown once.
 
-- Fennoa account with API access
-- API key and company code from Fennoa settings
+Put the credentials in a file only you can read, e.g. `~/.config/fennoa/env`:
 
-## A — MCP Server
+```
+FENNOA_API_USER=<API-käyttäjä>
+FENNOA_API_KEY=<API-avain>
+# FENNOA_ALLOW_WRITES=1      # enable add_/approve_/send_/update_ tools (off by default)
+# FENNOA_BASE_URL=https://app.fennoa.com
+```
 
-A Node.js MCP server exposing all 12 Fennoa endpoints as typed tools.
-
-### Setup
+Register with Claude Code using the launcher, which sources that file so no secret lands in `~/.claude.json`:
 
 ```bash
-npm install
-npm run build
+claude mcp add --scope user fennoa -- /path/to/fennoa-agentic/bin/fennoa-mcp.sh
 ```
 
-### Configure Claude Code
+Restart Claude Code after adding or rebuilding; MCP servers are loaded at session start.
 
-Add to `~/.claude.json`:
+## Tools
 
-```json
-{
-  "mcpServers": {
-    "fennoa": {
-      "command": "node",
-      "args": ["/path/to/fennoa-agentic/dist/index.js"],
-      "env": {
-        "FENNOA_API_KEY": "your_api_key",
-        "FENNOA_COMPANY_CODE": "your_company_code"
-      }
-    }
-  }
-}
-```
+| Module | Read | Write (needs `FENNOA_ALLOW_WRITES=1`) |
+|---|---|---|
+| Accounting | get_periods, get_locking_periods, get_opening_balances, get_accounts, get_vatcodes, get_account_balance, get_ledger, **get_ledger_all**, get_budgets | add_statement, upload_statement_attachment, create_budget, update_budget |
+| Purchases | get_purchase_invoices, get_purchase_invoice, **get_open_purchase_invoices**, get_purchase_approval_queue, get_unbooked_purchase_invoices, get_purchase_tags, get_suppliers, get_purchase_finvoice, get_purchase_attachment | approve_purchase_invoice, reject_purchase_invoice, create_purchase_tags, add_purchase_invoice, upload_purchase_attachment, add_purchase_payment |
+| Sales | get_sales_invoices, get_sales_invoice, get_sales_invoice_by_number, get_sales_delivery_errors, get_sales_payments, get_sales_invoice_pdf | add_sales_invoice, add_sales_invoice_finvoice, add_sales_payment, approve_sales_invoice, send_sales_invoice, update_sales_invoice_due_date, upload_sales_attachment |
+| Customers | get_customers, get_customer, get_customer_by_number | add_customer, update_customer |
+| Dimensions | get_dimensions, get_dimension, get_dimension_types | add_dimension, add_dimension_type |
 
-### Configure Claude Desktop
+All `get_*` tools carry `readOnlyHint: true`; write tools carry `destructiveHint: true`.
 
-Add to `claude_desktop_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "fennoa": {
-      "command": "node",
-      "args": ["/path/to/fennoa-agentic/dist/index.js"],
-      "env": {
-        "FENNOA_API_KEY": "your_api_key",
-        "FENNOA_COMPANY_CODE": "your_company_code"
-      }
-    }
-  }
-}
-```
-
-### Development (no build step)
-
-```json
-{
-  "mcpServers": {
-    "fennoa": {
-      "command": "npx",
-      "args": ["tsx", "/path/to/fennoa-agentic/src/index.ts"],
-      "env": {
-        "FENNOA_API_KEY": "your_api_key",
-        "FENNOA_COMPANY_CODE": "your_company_code"
-      }
-    }
-  }
-}
-```
-
-### Tools exposed
-
-| Tool | Method | Endpoint |
-|------|--------|----------|
-| `get_periods` | GET | `/get/periods` |
-| `get_locking_periods` | GET | `/get/locking_periods` |
-| `get_opening_balances` | GET | `/get/opening_balances/:period_id` |
-| `get_accounts` | GET | `/get/accounts` |
-| `get_vatcodes` | GET | `/get/vatcodes` |
-| `get_account_balance` | GET | `/get/account_balance/:account/:date` |
-| `get_ledger` | GET | `/get/ledger/:start/:end` |
-| `add_statement` | POST | `/add` |
-| `upload_attachment` | POST | `/do/upload_attachment/:id` |
-| `get_budgets` | GET | `/get/budgets` |
-| `create_budget` | POST | `/add/budgets` |
-| `update_budget` | PATCH | `/budgets/:id` |
-
----
-
-## B — Bash Wrapper
-
-`fennoa.sh` wraps all endpoints with curl. No Node.js required.
-
-### Setup
+## Test
 
 ```bash
-cp .env.example .env   # add your API key and company code
+npm test     # builds, then runs test/e2e.mjs against a fake Fennoa server
 ```
 
-Or export environment variables directly:
+## Fennoa API notes (verified against a live account, Oct 2026)
 
-```bash
-export FENNOA_API_KEY=your_api_key
-export FENNOA_COMPANY_CODE=your_company_code
-```
+- Base URL `https://app.fennoa.com/api/<module>/…`; auth `Authorization: Basic base64(API_USER:API_KEY)`.
+  Wrong user or key → 401; a wrong path → 404.
+- Responses are wrapped: `{ "status": "ok", "data": … }`; list endpoints for purchases wrap each row as `{ PurchaseInvoice: {…} }`.
+- `account_balance` sums cover the open period's postings only; opening balances are separate.
+- Docs: https://tietopankki.fennoa.com/api-v1-documentation
 
-### Usage
+## License and disclaimer
 
-```bash
-# Reference data
-./fennoa.sh get_periods
-./fennoa.sh get_accounts
-./fennoa.sh get_vatcodes
+MIT, see [LICENSE](LICENSE). Original work © ljack; fork changes © Riverhill Ltd.
 
-# Ledger
-./fennoa.sh get_ledger 2025-01-01 2025-12-31
-./fennoa.sh get_ledger 2025-01-01 2025-12-31 --accounts 1900,1910 --limit 500
-./fennoa.sh get_account_balance 1910 2025-12-31
-
-# Create a journal entry (JSON from stdin)
-echo '{
-  "entry_date": "2025-03-17",
-  "series_code": "GL",
-  "description": "Office supplies",
-  "rows": [
-    { "account": 4400, "debit": 121.00, "vatcode_id": 1 },
-    { "account": 1910, "credit": 121.00 }
-  ]
-}' | ./fennoa.sh add_statement
-
-# Attach a receipt PDF
-./fennoa.sh upload_attachment 1234 receipt.pdf
-
-# Budgets
-./fennoa.sh get_budgets
-cat budget.json | ./fennoa.sh create_budget
-cat budget.json | ./fennoa.sh update_budget 42
-
-./fennoa.sh help   # full command reference
-```
-
----
-
-## C — Claude Code Skill
-
-Install once, use from any Claude Code session via `/fennoa`. No MCP config or running process needed.
-
-### Install
-
-```bash
-mkdir -p ~/.claude/skills/fennoa
-cp skill/fennoa.md ~/.claude/skills/fennoa/SKILL.md
-```
-
-### Usage
-
-```
-/fennoa show me all purchase invoices from Q1 2025
-/fennoa what is the balance on account 1910?
-/fennoa post a journal entry for a 100€ office supply purchase
-```
-
-Claude will use `fennoa.sh` if available, or fall back to direct curl calls.
-
----
-
-## Authentication
-
-All approaches use the same credentials:
-
-- `FENNOA_API_KEY` — API key from Fennoa settings
-- `FENNOA_COMPANY_CODE` — your company's identifier
-- `FENNOA_BASE_URL` — optional, defaults to `https://app.fennoa.com`
-
-See [SKILL.md](./SKILL.md) for full API reference, key concepts, and workflow examples.
+This is an independent, unofficial project. It is not affiliated with or endorsed by Fennoa Oy.
+The server runs locally and talks only to Fennoa with your own API credentials; see [PRIVACY.md](PRIVACY.md).
