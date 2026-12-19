@@ -23,6 +23,17 @@ Once the server is connected, requests like these work without further setup:
 - "Show the prebooking of purchase invoice 412 and suggest an account and VAT code."
 - "Draft a sales invoice for customer F0001: 10 hours of consulting at 120 €." (needs writes enabled)
 
+## What it covers
+
+- **The whole v1 API.** Accounting, purchase invoices, sales invoices, customers and dimensions,
+  with every documented parameter as an explicit schema field.
+- **Errors are never passed on as results.** HTTP errors, error bodies, timeouts and redirects to
+  the login page all fail loudly, so the model cannot mistake a failure for data.
+- **Works where you work.** A launcher for Claude Code, a one-click extension for Claude Desktop,
+  and plain stdio for any other MCP client.
+- **Tested end to end.** The test suite drives the server over MCP against a mock Fennoa API, and
+  runs in CI on Node 20 and 22.
+
 ## Safety model
 
 - **Read-only by default.** Every tool that changes data in Fennoa is refused unless
