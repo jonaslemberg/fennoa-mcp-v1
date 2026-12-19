@@ -11,9 +11,7 @@ It is meant as an assistant inside ordinary financial-administration work: handl
 purchase invoices, month-end checks, reconciling the ledger, following up sales payments. It runs on
 your own machine and talks only to Fennoa, with your own API credentials.
 
-Built by [Riverhill Ltd](https://riverhill.ltd) on top of
-[ljack/fennoa-agentic](https://github.com/ljack/fennoa-agentic) (MIT). See
-[Changes from the original](#changes-from-the-original).
+Built by [Riverhill Ltd](https://riverhill.ltd).
 
 ## What you can ask
 
@@ -154,22 +152,9 @@ Verified against a live Fennoa account in autumn 2026:
 - The deprecated `set_tags` endpoint is not exposed; use `create_purchase_tags`.
 - Docs: https://tietopankki.fennoa.com/api-v1-documentation
 
-## Changes from the original
-
-The original project covered the accounting module. This version:
-
-- uses the auth scheme and URL layout that the live v1 API accepts;
-- adds the purchases, sales, customer and dimension modules, with every documented parameter as an
-  explicit schema field;
-- fails loudly on HTTP errors, error bodies, timeouts and login-page redirects instead of passing
-  them on as results;
-- fixes attachment upload for small files and encodes URL path segments;
-- adds the write gate, tool annotations, local validation, the two aggregate tools, the launcher,
-  the Claude Desktop extension and the test suite.
-
 ## License and disclaimer
 
-MIT, see [LICENSE](LICENSE). Original work © ljack; later changes © Riverhill Ltd.
+MIT, see [LICENSE](LICENSE).
 
 This is an independent, unofficial project. It is not affiliated with or endorsed by Fennoa Oy.
 See [PRIVACY.md](PRIVACY.md) for how data flows.
