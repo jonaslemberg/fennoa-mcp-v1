@@ -4,7 +4,7 @@
  * Docs: https://tietopankki.fennoa.com/api-v1-documentation
  *
  * Base URL pattern:  https://app.fennoa.com/api/<module>/...
- * Auth:              HTTP Basic — username = API user ("API-käyttäjä" / "company code"), password = API key ("API-avain")
+ * Auth:              HTTP Basic — username = API user ("API-käyttäjä"), password = API key ("API-avain")
  */
 
 export interface FennoaConfig {
@@ -13,14 +13,25 @@ export interface FennoaConfig {
   /** Fennoa "API-avain" — shown once when the API user is created. */
   apiKey: string;
   baseUrl?: string;
-  /** "basic" (default; what Fennoa's v1 API uses) or "token" (Authorization: Token token=<key>). */
-  authScheme?: "basic" | "token";
   /** Writes (POST/PUT/PATCH) are refused unless this is true. */
   allowWrites?: boolean;
 }
 
+/** Requests that take longer than this are abandoned. */
+const TIMEOUT_MS = 60_000;
+
+/** Appended to errors on write requests whose outcome is unknown, to discourage blind retries. */
+const OUTCOME_UNKNOWN = " The request may still have been applied: check in Fennoa before retrying.";
+
 /** Encode a path segment, keeping the `,` and `:` Fennoa uses as list/filter separators. */
-const seg = (s: string | number) => encodeURIComponent(String(s)).replace(/%2C/gi, ",").replace(/%3A/gi, ":");
+const seg = (s: string | number) => {
+  const raw = String(s);
+  // URL normalisation collapses "." and "..", which would silently address a different endpoint.
+  if (raw === "" || raw === "." || raw === "..") {
+    throw new Error(`${JSON.stringify(raw)} cannot be used as an id or value in a Fennoa URL`);
+  }
+  return encodeURIComponent(raw).replace(/%2C/gi, ",").replace(/%3A/gi, ":");
+};
 
 /** Build a query string from defined params only. */
 const qs = (params: Record<string, string | number | undefined>) => {
@@ -28,6 +39,16 @@ const qs = (params: Record<string, string | number | undefined>) => {
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "") p.append(k, String(v));
   const s = p.toString();
   return s ? `?${s}` : "";
+};
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+const decodeOrKeep = (v: string) => {
+  try {
+    return decodeURIComponent(v);
+  } catch {
+    return v;
+  }
 };
 
 /** Flatten nested objects/arrays into Fennoa's bracket form fields. Arrays are 1-based as in the docs: row[1][account]=1910 */
@@ -47,7 +68,7 @@ export function toForm(obj: Record<string, unknown>): URLSearchParams {
 export class WritesDisabledError extends Error {
   constructor(what: string) {
     super(
-      `${what} refused: writes are disabled. Set FENNOA_ALLOW_WRITES=1 in the credentials file to enable write tools (the API user also needs write rights in Fennoa).`,
+      `${what} refused: writes are disabled. Set FENNOA_ALLOW_WRITES=1, or turn on the write switch in the extension settings, to enable write tools (the API user also needs write rights in Fennoa).`,
     );
   }
 }
@@ -66,12 +87,8 @@ export class FennoaClient {
 
   constructor(config: FennoaConfig) {
     this.baseUrl = (config.baseUrl ?? "https://app.fennoa.com").replace(/\/$/, "");
-    // Fennoa v1 authenticates with HTTP Basic: API user (company code) as username, API key as password.
-    // "token" is kept as an escape hatch in case an account turns out to need the Rails-style token header.
-    this.authHeader =
-      config.authScheme === "token"
-        ? `Token token=${config.apiKey}`
-        : "Basic " + Buffer.from(`${config.apiUser}:${config.apiKey}`).toString("base64");
+    // Fennoa v1 authenticates with HTTP Basic: API user as username, API key as password.
+    this.authHeader = "Basic " + Buffer.from(`${config.apiUser}:${config.apiKey}`).toString("base64");
     this.allowWrites = config.allowWrites ?? false;
   }
 
@@ -80,10 +97,24 @@ export class FennoaClient {
     return `${this.baseUrl}/api${path}`;
   }
 
+  /** Send one request and read the whole body, turning network failures and timeouts into clear errors. */
+  private async send(method: string, path: string, init: RequestInit): Promise<{ res: Response; body: Buffer }> {
+    try {
+      const res = await fetch(this.url(path), { ...init, method, signal: AbortSignal.timeout(TIMEOUT_MS) });
+      return { res, body: Buffer.from(await res.arrayBuffer()) };
+    } catch (err) {
+      const why =
+        err instanceof Error && err.name === "TimeoutError"
+          ? `timed out after ${TIMEOUT_MS / 1000} s`
+          : `could not reach Fennoa (${err instanceof Error ? err.message : String(err)})`;
+      throw new Error(`Fennoa API ${method} ${path} ${why}.${method === "GET" ? "" : OUTCOME_UNKNOWN}`);
+    }
+  }
+
   /**
    * Fetch and parse JSON, failing loudly on non-2xx responses. Fennoa returns
-   * HTML for auth failures and JSON error bodies for validation failures;
-   * both used to surface as "success" or a cryptic JSON parse error.
+   * HTML for auth failures and JSON error bodies for validation failures, so
+   * the status code is checked before the body is parsed.
    */
   private async request(
     method: string,
@@ -93,33 +124,42 @@ export class FennoaClient {
   ): Promise<unknown> {
     const headers: Record<string, string> = { Authorization: this.authHeader, Accept: "application/json" };
     if (contentType) headers["Content-Type"] = contentType;
-    const res = await fetch(this.url(path), { method, headers, body });
-    const text = await res.text();
+    const { res, body: raw } = await this.send(method, path, { headers, body });
+    const text = raw.toString("utf8");
     if (!res.ok) {
       throw new Error(
         `Fennoa API ${method} ${path} failed: HTTP ${res.status} ${res.statusText}\n${text.slice(0, 500)}`,
       );
     }
+    // A 2xx with no body is a success with nothing to report, not a parse failure.
+    if (text.trim() === "") return { status: "ok", http_status: res.status };
+    let parsed: unknown;
     try {
-      return JSON.parse(text);
+      parsed = JSON.parse(text);
     } catch {
       throw new Error(
-        `Fennoa API ${method} ${path} returned non-JSON body (HTTP ${res.status}):\n${text.slice(0, 500)}`,
+        `Fennoa API ${method} ${path} returned non-JSON body (HTTP ${res.status}):\n${text.slice(0, 500)}${method === "GET" ? "" : OUTCOME_UNKNOWN}`,
       );
     }
+    if (isRecord(parsed) && typeof parsed.status === "string" && /^(error|fail)/i.test(parsed.status)) {
+      throw new Error(`Fennoa API ${method} ${path} failed: ${JSON.stringify(parsed.errors ?? parsed).slice(0, 500)}`);
+    }
+    return parsed;
   }
 
   /** Fetch a binary/text document (PDF, Finvoice XML, attachment) as base64. */
   private async requestBinary(path: string): Promise<BinaryResult> {
     // redirect: "manual" — a redirect here means Fennoa bounced us to its login page,
     // which would otherwise come back as a 200 HTML document pretending to be the file.
-    const res = await fetch(this.url(path), { headers: { Authorization: this.authHeader }, redirect: "manual" });
+    const { res, body: buf } = await this.send("GET", path, {
+      headers: { Authorization: this.authHeader },
+      redirect: "manual",
+    });
     if (res.status >= 300 && res.status < 400) {
       throw new Error(
         `Fennoa API GET ${path} redirected to ${res.headers.get("location") ?? "another page"} instead of returning the file. This endpoint is probably not available to this API user (insufficient rights) or the document does not exist.`,
       );
     }
-    const buf = Buffer.from(await res.arrayBuffer());
     if (!res.ok) {
       throw new Error(
         `Fennoa API GET ${path} failed: HTTP ${res.status} ${res.statusText}\n${buf.toString("utf8", 0, 500)}`,
@@ -129,21 +169,35 @@ export class FennoaClient {
     // so decide from the body: JSON wrapper, HTML page, or raw file bytes.
     const head = buf.toString("utf8", 0, Math.min(buf.length, 512)).trimStart();
     if (head.startsWith("{")) {
-      const j = JSON.parse(buf.toString("utf8"));
-      if (j.status && j.status !== "ok")
-        throw new Error(`Fennoa API GET ${path} failed: ${JSON.stringify(j.errors ?? j)}`);
-      const d = j.data ?? j;
-      const field = ["finvoice", "file", "content", "data"].find((k) => typeof d[k] === "string");
-      if (field && (d.encoding ?? "base64") === "base64") {
-        const bytes = Buffer.from(d[field], "base64");
-        return {
-          contentType: d.mimetype ?? (field === "finvoice" ? "application/xml" : "application/octet-stream"),
-          filename: d.filename ?? d.file_name,
-          bytes: bytes.length,
-          base64: d[field],
-        };
+      // Either Fennoa's JSON wrapper around base64 content, or a raw file that happens to
+      // start with "{" (RTF, a JSON attachment). Only the wrapper is unwrapped.
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(buf.toString("utf8"));
+      } catch {
+        parsed = undefined;
       }
-      throw new Error(`Fennoa API GET ${path} returned JSON without file content: ${JSON.stringify(j).slice(0, 300)}`);
+      if (isRecord(parsed)) {
+        const j = parsed;
+        if (j.status && j.status !== "ok")
+          throw new Error(`Fennoa API GET ${path} failed: ${JSON.stringify(j.errors ?? j)}`);
+        const d = isRecord(j.data) ? j.data : j;
+        const field = ["finvoice", "file", "content", "data"].find((k) => typeof d[k] === "string");
+        const content = field ? d[field] : undefined;
+        if (typeof content === "string" && (d.encoding ?? "base64") === "base64") {
+          return {
+            contentType: str(d.mimetype) ?? (field === "finvoice" ? "application/xml" : "application/octet-stream"),
+            filename: str(d.filename) ?? str(d.file_name),
+            bytes: Buffer.from(content, "base64").length,
+            base64: content,
+          };
+        }
+        if ("status" in j) {
+          throw new Error(
+            `Fennoa API GET ${path} returned JSON without file content: ${JSON.stringify(j).slice(0, 300)}`,
+          );
+        }
+      }
     }
     if (/^<(!doctype|html)/i.test(head)) {
       const title = /<title>(.*?)<\/title>/is.exec(buf.toString("utf8"))?.[1]?.trim();
@@ -151,8 +205,7 @@ export class FennoaClient {
         `Fennoa API GET ${path} returned an HTML page${title ? ` ("${title}")` : ""} instead of a file. The document is probably unavailable or this API user lacks rights to it.`,
       );
     }
-    const cd = res.headers.get("content-disposition") ?? "";
-    const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(cd);
+    const m = /filename(\*)?=(?:UTF-8'')?"?([^";]+)"?/i.exec(res.headers.get("content-disposition") ?? "");
     const sniffed = head.startsWith("%PDF")
       ? "application/pdf"
       : head.startsWith("<?xml")
@@ -160,7 +213,8 @@ export class FennoaClient {
         : undefined;
     return {
       contentType: sniffed ?? res.headers.get("content-type") ?? "application/octet-stream",
-      filename: m?.[1],
+      // The filename* form is percent-encoded (RFC 5987).
+      filename: m ? (m[1] ? decodeOrKeep(m[2]) : m[2]) : undefined,
       bytes: buf.length,
       base64: buf.toString("base64"),
     };
@@ -533,8 +587,7 @@ export interface BudgetAccount {
 
 export function clientFromEnv(): FennoaClient {
   const apiKey = process.env.FENNOA_API_KEY;
-  // FENNOA_COMPANY_CODE accepted as a legacy alias for the API user.
-  const apiUser = process.env.FENNOA_API_USER ?? process.env.FENNOA_COMPANY_CODE;
+  const apiUser = process.env.FENNOA_API_USER;
   if (!apiKey || !apiUser) {
     throw new Error("FENNOA_API_USER and FENNOA_API_KEY environment variables are required");
   }
@@ -542,7 +595,6 @@ export function clientFromEnv(): FennoaClient {
     apiUser,
     apiKey,
     baseUrl: process.env.FENNOA_BASE_URL,
-    authScheme: process.env.FENNOA_AUTH_SCHEME === "token" ? "token" : "basic",
     allowWrites: process.env.FENNOA_ALLOW_WRITES === "1" || process.env.FENNOA_ALLOW_WRITES === "true",
   });
 }

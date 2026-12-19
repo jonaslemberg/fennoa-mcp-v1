@@ -1,0 +1,60 @@
+{
+  "manifest_version": "0.3",
+  "name": "fennoa-mcp",
+  "display_name": "Fennoa",
+  "version": "2.0.0",
+  "description": "Fennoa-kirjanpito Claudessa: pääkirja, osto- ja myyntilaskut, esitiliöinnit ja tositteet.",
+  "long_description": "Fennoa API v1 -rajapinnan työkalut Claudelle: kirjanpito (pääkirja, saldot, tositteet), ostolaskut (hyväksyntä, esitiliöinti), myyntilaskut, asiakkaat ja laskentakohteet. Kirjoittavat toiminnot ovat oletuksena pois päältä, ja ne otetaan käyttöön erillisellä asetuksella.",
+  "author": {
+    "name": "Riverhill Ltd"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jonaslemberg/fennoa-mcp-v1"
+  },
+  "homepage": "https://github.com/jonaslemberg/fennoa-mcp-v1",
+  "license": "MIT",
+  "keywords": ["fennoa", "kirjanpito", "accounting", "finland"],
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/index.js"],
+      "env": {
+        "FENNOA_API_USER": "${user_config.api_user}",
+        "FENNOA_API_KEY": "${user_config.api_key}",
+        "FENNOA_ALLOW_WRITES": "${user_config.allow_writes}"
+      }
+    }
+  },
+  "user_config": {
+    "api_user": {
+      "type": "string",
+      "title": "Fennoa API-käyttäjä",
+      "description": "Fennoan API-käyttäjän tunnus (Käyttäjät → Luo uusi API-käyttäjä).",
+      "sensitive": true,
+      "required": true
+    },
+    "api_key": {
+      "type": "string",
+      "title": "Fennoa API-avain",
+      "description": "API-käyttäjän avain. Tallennetaan käyttöjärjestelmän salasanasäilöön.",
+      "sensitive": true,
+      "required": true
+    },
+    "allow_writes": {
+      "type": "boolean",
+      "title": "Salli kirjoitukset",
+      "description": "Sallii tositteiden, esitiliöintien, hyväksyntöjen ja laskujen luonnin. Pois päältä vain luku.",
+      "default": false,
+      "required": false
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": {
+      "node": ">=20.0.0"
+    }
+  }
+}

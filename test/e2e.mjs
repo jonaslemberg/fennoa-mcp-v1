@@ -2,12 +2,15 @@
 // mimics Fennoa's responses, launches the MCP server over stdio pointed at it,
 // and exercises error handling, encoding, validation and the write gate. Run: npm test
 import http from "node:http";
+import { spawnSync } from "node:child_process";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 const GOOD_KEY = "k-good";
 const API_USER = "apiuser";
 const received = {};
+const PDF = Buffer.from("%PDF-1.4 fake invoice");
+const FINVOICE = Buffer.from('<?xml version="1.0"?><Finvoice/>');
 
 const fake = http.createServer(async (req, res) => {
   const chunks = [];
@@ -78,22 +81,55 @@ const fake = http.createServer(async (req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ status: "ok", data: [] }));
   }
+  if (url === "/api/sales_api/get/pdf/1") {
+    // Raw file bytes with a mislabelled content type, as Fennoa sends them.
+    res.writeHead(200, {
+      "Content-Type": "text/html",
+      "Content-Disposition": 'attachment; filename="invoice-1001.pdf"',
+    });
+    return res.end(PDF);
+  }
+  if (url === "/api/sales_api/get/pdf/2") {
+    res.writeHead(200, { "Content-Type": "text/html" });
+    return res.end("<!DOCTYPE html><html><head><title>Kirjaudu</title></head><body></body></html>");
+  }
+  if (url === "/api/purchases_api/get/finvoice/1") {
+    // JSON wrapper around base64 content, also served as text/html.
+    res.writeHead(200, { "Content-Type": "text/html" });
+    return res.end(
+      JSON.stringify({ status: "ok", data: { finvoice: FINVOICE.toString("base64"), encoding: "base64" } }),
+    );
+  }
+  if (url === "/api/purchases_api/get/attachment/1/1") {
+    res.writeHead(302, { Location: "/users/login" });
+    return res.end();
+  }
+  if (url === "/api/sales_api/do/approve/1") {
+    received.approveMethod = req.method;
+    res.writeHead(204);
+    return res.end();
+  }
+  if (url === "/api/dimension_api/add/type") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ status: "error", errors: ["name_fi already exists"] }));
+  }
   res.writeHead(404);
   res.end();
 });
 await new Promise((r) => fake.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${fake.address().port}`;
 
+/** allowWrites: true sets the flag, false leaves it out of the environment entirely. */
 async function connect(apiKey, allowWrites = true) {
   const transport = new StdioClientTransport({
     command: "node",
     args: ["dist/index.js"],
     env: {
-      ...process.env,
+      PATH: process.env.PATH,
       FENNOA_API_KEY: apiKey,
       FENNOA_API_USER: API_USER,
       FENNOA_BASE_URL: base,
-      FENNOA_ALLOW_WRITES: allowWrites ? "1" : "0",
+      ...(allowWrites ? { FENNOA_ALLOW_WRITES: "1" } : {}),
     },
   });
   const client = new Client({ name: "e2e", version: "0" });
@@ -221,7 +257,84 @@ const c = await connect(GOOD_KEY);
   );
 }
 
-// 9. Writes are disabled by default and say so clearly, without reaching Fennoa
+// 9. Document downloads: the body decides what came back, not the Content-Type header
+{
+  const call = async (name, args) => {
+    const r = await c.callTool({ name, arguments: args });
+    return { isError: r.isError === true, text: r.content[0].text };
+  };
+  const pdf = await call("get_sales_invoice_pdf", { id: 1 });
+  const pdfDoc = pdf.isError ? {} : JSON.parse(pdf.text);
+  check(
+    "raw PDF returned as base64 with sniffed type and filename",
+    pdfDoc.contentType === "application/pdf" &&
+      pdfDoc.filename === "invoice-1001.pdf" &&
+      pdfDoc.base64 === PDF.toString("base64"),
+    pdf.text.slice(0, 80),
+  );
+  const xml = await call("get_purchase_finvoice", { id: 1 });
+  const xmlDoc = xml.isError ? {} : JSON.parse(xml.text);
+  check(
+    "JSON-wrapped Finvoice unwrapped",
+    xmlDoc.contentType === "application/xml" &&
+      xmlDoc.base64 === FINVOICE.toString("base64") &&
+      xmlDoc.bytes === FINVOICE.length,
+    xml.text.slice(0, 80),
+  );
+  const html = await call("get_sales_invoice_pdf", { id: 2 });
+  check(
+    "HTML page instead of a file is an error",
+    html.isError && /returned an HTML page \("Kirjaudu"\)/.test(html.text),
+  );
+  const redirect = await call("get_purchase_attachment", { invoice_id: 1, attachment_id: 1 });
+  check("redirect to login is an error", redirect.isError && /redirected to \/users\/login/.test(redirect.text));
+}
+
+// 10. Bad input is rejected locally and never reaches Fennoa
+{
+  received.customerUrl = undefined;
+  const dots = await c.callTool({ name: "update_customer", arguments: { customer_no: "..", email: "x@example.com" } });
+  check(
+    "'..' as an id rejected before any request",
+    dots.isError === true && /cannot be used as an id/.test(dots.content[0].text) && received.customerUrl === undefined,
+  );
+  received.uploadBytes = undefined;
+  const junk = await c.callTool({
+    name: "upload_statement_attachment",
+    arguments: { statement_id: 1, file_base64: "/tmp/receipt.pdf", filename: "r.pdf", mime_type: "application/pdf" },
+  });
+  check("non-base64 file content rejected", junk.isError === true && received.uploadBytes === undefined);
+  received.addForm = undefined;
+  const decimals = await c.callTool({
+    name: "add_statement",
+    arguments: {
+      rows: [
+        { account: 1910, credit: 100 },
+        { account: 4000, debit: 100.004 },
+      ],
+    },
+  });
+  check(
+    "amount with 3 decimals rejected",
+    decimals.isError === true && /at most 2 decimals/.test(decimals.content[0].text) && received.addForm === undefined,
+  );
+}
+
+// 11. Response handling on writes: an empty 2xx is a success, a 200 carrying an error status is not
+{
+  const empty = await c.callTool({ name: "approve_sales_invoice", arguments: { id: 1 } });
+  check(
+    "empty 204 on a write is a success",
+    !empty.isError && received.approveMethod === "POST" && JSON.parse(empty.content[0].text).http_status === 204,
+  );
+  const soft = await c.callTool({ name: "add_dimension_type", arguments: { name_fi: "Projekti" } });
+  check(
+    "HTTP 200 with status 'error' reported as failure",
+    soft.isError === true && /already exists/.test(soft.content[0].text),
+  );
+}
+
+// 12. Writes are disabled by default and say so clearly, without reaching Fennoa
 {
   received.customerUrl = undefined;
   const ro = await connect(GOOD_KEY, false);
@@ -234,7 +347,7 @@ const c = await connect(GOOD_KEY);
   await ro.close();
 }
 
-// 10. Read tools list all five modules
+// 13. Tool list: count, modules and annotations match what the README promises
 {
   const tools = (await c.listTools()).tools;
   const names = new Set(tools.map((t) => t.name));
@@ -246,15 +359,34 @@ const c = await connect(GOOD_KEY);
     "get_dimensions",
     "add_statement",
   ];
-  const readOnly = tools.filter((t) => t.name.startsWith("get_")).every((t) => t.annotations?.readOnlyHint === true);
+  const reads = tools.filter((t) => t.name.startsWith("get_"));
+  const writes = tools.filter((t) => !t.name.startsWith("get_"));
   check(
-    `${tools.length} tools registered, all modules present, get_* annotated read-only`,
-    expected.every((n) => names.has(n)) && readOnly,
-    `missing: ${expected.filter((n) => !names.has(n)).join(",") || "none"}`,
+    "51 tools, all modules present, get_* read-only, the rest destructive",
+    tools.length === 51 &&
+      expected.every((n) => names.has(n)) &&
+      reads.every((t) => t.annotations?.readOnlyHint === true) &&
+      writes.every((t) => t.annotations?.destructiveHint === true && t.annotations?.readOnlyHint === false),
+    `${tools.length} tools (${reads.length} read, ${writes.length} write); missing: ${expected.filter((n) => !names.has(n)).join(",") || "none"}`,
   );
 }
 
 await c.close();
 fake.close();
+
+// 14. Missing credentials: one-line message and exit code 1, no stack trace
+{
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.startsWith("FENNOA_")) delete env[k];
+  const r = spawnSync("node", ["dist/index.js"], { env, encoding: "utf8" });
+  check(
+    "missing credentials exit cleanly",
+    r.status === 1 &&
+      /^fennoa-mcp: FENNOA_API_USER and FENNOA_API_KEY/.test(r.stderr) &&
+      r.stderr.trim().split("\n").length === 1,
+    r.stderr.trim().slice(0, 80),
+  );
+}
+
 console.log(fails ? `\n${fails} FAILED` : "\nALL PASSED");
 process.exit(fails ? 1 : 0);

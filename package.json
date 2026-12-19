@@ -1,7 +1,7 @@
 {
   "name": "fennoa-mcp-v1",
   "version": "2.0.0",
-  "description": "MCP server exposing the Fennoa Accounting API as agent tools",
+  "description": "MCP server for the Fennoa accounting API v1: accounting, purchases, sales, customers and dimensions",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
@@ -12,10 +12,11 @@
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
     "test": "npm run build && node test/e2e.mjs",
-    "format": "prettier --write src test"
+    "format": "prettier --write src test",
+    "bundle": "scripts/build-mcpb.sh"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.0",
+    "@modelcontextprotocol/sdk": "^1.32.0",
     "zod": "^4.0.0"
   },
   "devDependencies": {
@@ -26,7 +27,30 @@
   },
   "license": "MIT",
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
-  "author": "Riverhill Ltd"
+  "author": "Riverhill Ltd",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jonaslemberg/fennoa-mcp-v1.git"
+  },
+  "homepage": "https://github.com/jonaslemberg/fennoa-mcp-v1#readme",
+  "bugs": {
+    "url": "https://github.com/jonaslemberg/fennoa-mcp-v1/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "fennoa",
+    "accounting",
+    "kirjanpito",
+    "finland"
+  ],
+  "files": [
+    "dist",
+    "bin",
+    "README.md",
+    "LICENSE",
+    "PRIVACY.md"
+  ]
 }
