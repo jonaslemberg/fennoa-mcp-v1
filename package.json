@@ -1,5 +1,5 @@
 {
-  "name": "fennoa-agentic",
+  "name": "fennoa-mcp-v1",
   "version": "2.0.0",
   "description": "MCP server exposing the Fennoa Accounting API as agent tools",
   "type": "module",

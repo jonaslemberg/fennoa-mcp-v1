@@ -58,6 +58,34 @@ const budgetAccounts = z.array(
   }),
 );
 
+// Shapes of the Fennoa responses that the aggregate tools compute on. Only the fields
+// those tools read are declared; everything else passes through untouched.
+const amount = z.coerce.number();
+const idLike = z.union([z.string(), z.number()]);
+/** Most endpoints wrap their payload as { status, data }; a few return it bare. */
+const unwrap = (r: unknown) => (typeof r === "object" && r !== null && "data" in r ? r.data : r);
+
+const ledgerPage = z.looseObject({
+  pagination: z.looseObject({ pagesCount: z.number() }).optional(),
+  data: z.array(z.looseObject({ account: idLike, debit: amount, credit: amount })).default([]),
+});
+const purchaseListItem = z.looseObject({ id: idLike });
+const purchaseList = z.array(
+  z.union([z.looseObject({ PurchaseInvoice: purchaseListItem }).transform((r) => r.PurchaseInvoice), purchaseListItem]),
+);
+const purchaseInvoiceDetail = z.looseObject({
+  PurchaseInvoice: z.looseObject({
+    id: idLike,
+    total_due: amount,
+    total_gross: amount,
+    supplier_name: z.string().nullish(),
+    invoice_number: idLike.nullish(),
+    invoice_date: z.string().nullish(),
+    due_date: z.string().nullish(),
+  }),
+  ApprovalStatus: z.looseObject({ name: z.string().nullish(), status: z.string().nullish() }).nullish(),
+});
+
 // ═══════════════════════ Accounting ═══════════════════════
 
 server.registerTool(
@@ -179,21 +207,23 @@ server.registerTool(
     annotations: READ,
   },
   async ({ start_date, end_date, accounts, series, dimensions, include_rows }) => {
-    const rows: any[] = [];
+    const rows: z.infer<typeof ledgerPage>["data"] = [];
     let page = 1,
       pages = 1;
     do {
-      const r: any = await client.getLedger({
-        startDate: start_date,
-        endDate: end_date,
-        accounts,
-        series,
-        dimensions,
-        page,
-        limit: 500,
-      });
+      const r = ledgerPage.parse(
+        await client.getLedger({
+          startDate: start_date,
+          endDate: end_date,
+          accounts,
+          series,
+          dimensions,
+          page,
+          limit: 500,
+        }),
+      );
       pages = r.pagination?.pagesCount ?? 1;
-      rows.push(...(r.data ?? []));
+      rows.push(...r.data);
       page++;
     } while (page <= pages);
     const summary: Record<string, { debit: number; credit: number; net: number; rows: number }> = {};
@@ -343,8 +373,6 @@ server.registerTool(
 
 // ═══════════════════════ Purchases ═══════════════════════
 
-const unwrapPI = (r: any) => r?.PurchaseInvoice ?? r;
-
 server.registerTool(
   "get_purchase_invoices",
   {
@@ -362,7 +390,7 @@ server.registerTool(
     annotations: READ,
   },
   async ({ newest, is_approved, include_receipts, exclude_invoices, exclude_ids, created_after, created_before }) => {
-    const res: any = await client.getPurchaseInvoiceList({
+    const res = await client.getPurchaseInvoiceList({
       isApproved: is_approved,
       includeReceipts: include_receipts,
       excludeInvoices: exclude_invoices,
@@ -370,7 +398,7 @@ server.registerTool(
       createdAfter: created_after,
       createdBefore: created_before,
     });
-    let list: any[] = (res.data ?? res).map(unwrapPI).sort((a: any, b: any) => Number(b.id) - Number(a.id));
+    let list = purchaseList.parse(unwrap(res)).sort((a, b) => Number(b.id) - Number(a.id));
     if (newest) list = list.slice(0, newest);
     return json({ count: list.length, invoices: list });
   },
@@ -405,19 +433,28 @@ server.registerTool(
     annotations: READ,
   },
   async ({ scan }) => {
-    const res: any = await client.getPurchaseInvoiceList();
-    const ids = (res.data ?? res)
-      .map((r: any) => Number(unwrapPI(r).id))
-      .sort((a: number, b: number) => b - a)
+    const ids = purchaseList
+      .parse(unwrap(await client.getPurchaseInvoiceList()))
+      .map((r) => Number(r.id))
+      .sort((a, b) => b - a)
       .slice(0, scan);
-    const open: any[] = [],
-      rejected: any[] = [];
+    type OpenInvoice = {
+      id: string | number;
+      supplier?: string | null;
+      invoice_number?: string | number | null;
+      invoice_date?: string | null;
+      due_date?: string | null;
+      total_gross: number;
+      total_due: number;
+      approval: string;
+    };
+    const open: OpenInvoice[] = [];
+    const rejected: OpenInvoice[] = [];
     for (const id of ids) {
-      const d: any = await client.getPurchaseInvoice(id);
-      const body = d.data ?? d;
-      const inv = body.PurchaseInvoice,
-        st = body.ApprovalStatus;
-      const due = Number(inv.total_due);
+      const { PurchaseInvoice: inv, ApprovalStatus: st } = purchaseInvoiceDetail.parse(
+        unwrap(await client.getPurchaseInvoice(id)),
+      );
+      const due = inv.total_due;
       if (due <= 0) continue;
       const status = st?.name ?? st?.status ?? "";
       (/reject|hyl/i.test(status) ? rejected : open).push({
@@ -426,18 +463,18 @@ server.registerTool(
         invoice_number: inv.invoice_number,
         invoice_date: inv.invoice_date,
         due_date: inv.due_date,
-        total_gross: Number(inv.total_gross),
+        total_gross: inv.total_gross,
         total_due: due,
         approval: status,
       });
     }
-    const sum = (a: any[]) => +a.reduce((s, r) => s + r.total_due, 0).toFixed(2);
+    const sum = (a: OpenInvoice[]) => +a.reduce((s, r) => s + r.total_due, 0).toFixed(2);
     const today = new Date().toISOString().slice(0, 10);
     return json({
       scanned: ids.length,
       open_count: open.length,
       open_total: sum(open),
-      overdue_total: sum(open.filter((r) => r.due_date < today)),
+      overdue_total: sum(open.filter((r) => r.due_date != null && r.due_date < today)),
       open,
       rejected_unpaid: rejected,
     });

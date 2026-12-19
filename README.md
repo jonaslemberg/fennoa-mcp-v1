@@ -1,9 +1,9 @@
-# fennoa-agentic (Riverhill fork)
+# fennoa-mcp-v1
 
 MCP server exposing **every Fennoa API v1 endpoint** — accounting, purchase invoices, sales invoices,
 customers and dimensions — as tools for Claude Code, Claude Desktop and other MCP clients.
 
-Forked from [ljack/fennoa-agentic](https://github.com/ljack/fennoa-agentic) (MIT). Changes in this fork:
+Built by [Riverhill Ltd](https://riverhill.ltd) on top of [ljack/fennoa-agentic](https://github.com/ljack/fennoa-agentic) (MIT). Changes from the original:
 Fennoa's real auth scheme (HTTP Basic, API user + API key) and URL layout (`/api/<module>/…`), strict
 HTTP error handling, fixed attachment upload, local validation of journal entries, URL encoding,
 full coverage of the purchases / sales / customer / dimension modules, aggregate helpers
@@ -31,7 +31,7 @@ FENNOA_API_KEY=<API-avain>
 Register with Claude Code using the launcher, which sources that file so no secret lands in `~/.claude.json`:
 
 ```bash
-claude mcp add --scope user fennoa -- /path/to/fennoa-agentic/bin/fennoa-mcp.sh
+claude mcp add --scope user fennoa -- /path/to/fennoa-mcp-v1/bin/fennoa-mcp.sh
 ```
 
 Restart Claude Code after adding or rebuilding; MCP servers are loaded at session start.
