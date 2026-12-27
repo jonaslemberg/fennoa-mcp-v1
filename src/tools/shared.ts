@@ -19,11 +19,11 @@ export const WRITE = { readOnlyHint: false, destructiveHint: true, openWorldHint
 /** Wrap a value as the JSON text content of a tool result. */
 export const json = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] });
 
-export const fileArgs = {
-  file_base64: z.base64().min(1).describe("File content encoded as plain base64 (no data: prefix, not a file path)"),
-  filename: z.string().describe("Original filename including extension, e.g. 'receipt.pdf'"),
-  mime_type: z.string().describe("MIME type, e.g. 'application/pdf', 'image/jpeg', 'image/png'"),
-};
+/**
+ * Input schema of a tool. Strict: an argument the tool does not declare is an error, not
+ * something to drop silently, so a caller always learns that part of its request was not understood.
+ */
+export const input = <S extends z.ZodRawShape>(shape: S) => z.strictObject(shape);
 
 /** Decode a base64 tool argument into bytes. */
 export const decodeFile = (b64: string): Uint8Array => Buffer.from(b64, "base64");

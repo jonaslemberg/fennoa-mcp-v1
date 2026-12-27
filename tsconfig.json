@@ -10,7 +10,11 @@
     "skipLibCheck": true,
     "types": [
       "node"
-    ]
+    ],
+    "lib": [
+      "ES2024"
+    ],
+    "sourceMap": true
   },
   "include": [
     "src"

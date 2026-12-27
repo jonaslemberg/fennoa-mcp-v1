@@ -5,13 +5,46 @@ import {
   READ,
   WRITE,
   json,
-  fileArgs,
+  input,
   decodeFile,
   amount,
   idLike,
   unwrap,
   writeNoteFor,
 } from "./shared.js";
+import {
+  MAX_ROWS,
+  accountCode,
+  accountNumber,
+  bankReference,
+  bic,
+  checkDateOrder,
+  checkExactlyOne,
+  checkFile,
+  countryCode,
+  currencyCode,
+  decimal,
+  fileArgs,
+  flag,
+  iban,
+  id,
+  idList,
+  identifier,
+  intCode,
+  isoDate,
+  isoDateTime,
+  issue,
+  line,
+  money,
+  percent,
+  positiveMoney,
+  requiredLine,
+} from "../validation.js";
+
+/** An approval comment travels in the URL path, so URL syntax characters are not accepted. Max 200 (docs). */
+const comment = line(200)
+  .regex(/^[^/\\%?#]*$/, "must not contain / \\ % ? or #")
+  .refine((s) => s !== "." && s !== "..", "must be a sentence, not a path");
 
 // Shapes of the purchase responses, as far as the list and open-invoice tools need them.
 const purchaseListItem = z.looseObject({ id: idLike });
@@ -39,15 +72,15 @@ export const registerPurchasesTools: RegisterTools = (server, client) => {
     {
       description:
         "List purchase invoices (ostolaskut) as a thin list {id, is_receipt, created, finvoice_available}. Newest have the highest ids. Use get_purchase_invoice for details.",
-      inputSchema: {
+      inputSchema: input({
         newest: z.number().int().min(1).max(500).optional().describe("Return only the N newest (by id)"),
-        is_approved: z.number().int().min(0).max(1).optional(),
-        include_receipts: z.number().int().min(0).max(1).optional(),
-        exclude_invoices: z.number().int().min(0).max(1).optional(),
-        exclude_ids: z.string().optional().describe("Comma-separated ids to exclude"),
-        created_after: z.string().optional().describe("YYYY-MM-DD"),
-        created_before: z.string().optional().describe("YYYY-MM-DD"),
-      },
+        is_approved: flag.optional(),
+        include_receipts: flag.optional(),
+        exclude_invoices: flag.optional(),
+        exclude_ids: idList.optional().describe("Comma-separated ids to exclude"),
+        created_after: isoDateTime.optional().describe("YYYY-MM-DD or YYYY-MM-DD HH:MM:SS"),
+        created_before: isoDateTime.optional().describe("YYYY-MM-DD or YYYY-MM-DD HH:MM:SS"),
+      }).superRefine((v, ctx) => checkDateOrder(v.created_after, v.created_before, "created_before", ctx)),
       annotations: READ,
     },
     async ({ newest, is_approved, include_receipts, exclude_invoices, exclude_ids, created_after, created_before }) => {
@@ -70,7 +103,7 @@ export const registerPurchasesTools: RegisterTools = (server, client) => {
     {
       description:
         "One purchase invoice in full: supplier, dates, total_gross, total_due (unpaid), rows, attachments, approval status.",
-      inputSchema: { id: z.number().int().positive() },
+      inputSchema: input({ id }),
       annotations: READ,
     },
     async ({ id }) => json(await client.getPurchaseInvoice(id)),
@@ -81,7 +114,7 @@ export const registerPurchasesTools: RegisterTools = (server, client) => {
     {
       description:
         "Purchase invoices not fully paid (total_due > 0): supplier, due date, amount, approval status, plus open and overdue totals. Inspects the N newest invoices; rejected ones are listed separately.",
-      inputSchema: {
+      inputSchema: input({
         scan: z
           .number()
           .int()
@@ -90,7 +123,7 @@ export const registerPurchasesTools: RegisterTools = (server, client) => {
           .optional()
           .default(40)
           .describe("How many of the newest invoices to inspect"),
-      },
+      }),
       annotations: READ,
     },
     async ({ scan }) => {
@@ -147,10 +180,10 @@ export const registerPurchasesTools: RegisterTools = (server, client) => {
     "get_purchase_approval_queue",
     {
       description: "Purchase invoices waiting for the API user's approval (20 per page).",
-      inputSchema: {
-        page: z.number().int().positive().optional(),
-        modified_after: z.string().optional().describe("YYYY-MM-DD"),
-      },
+      inputSchema: input({
+        page: id.optional(),
+        modified_after: isoDateTime.optional().describe("YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS"),
+      }),
       annotations: READ,
     },
     async ({ page, modified_after }) =>
@@ -161,12 +194,12 @@ export const registerPurchasesTools: RegisterTools = (server, client) => {
     "get_unbooked_purchase_invoices",
     {
       description: "Purchase invoices not yet booked (or prebooked) in accounting, with filters.",
-      inputSchema: {
-        show_prebooked: z.number().int().min(0).max(1).optional(),
-        is_approved: z.number().int().min(0).max(1).optional(),
-        modified_after: z.string().optional().describe("YYYY-MM-DD HH:MM:SS"),
-        modified_before: z.string().optional(),
-      },
+      inputSchema: input({
+        show_prebooked: flag.optional(),
+        is_approved: flag.optional(),
+        modified_after: isoDateTime.optional().describe("YYYY-MM-DD or YYYY-MM-DD HH:MM:SS"),
+        modified_before: isoDateTime.optional().describe("YYYY-MM-DD or YYYY-MM-DD HH:MM:SS"),
+      }).superRefine((v, ctx) => checkDateOrder(v.modified_after, v.modified_before, "modified_before", ctx)),
       annotations: READ,
     },
     async ({ show_prebooked, is_approved, modified_after, modified_before }) =>
@@ -184,7 +217,7 @@ export const registerPurchasesTools: RegisterTools = (server, client) => {
     "get_purchase_tags",
     {
       description: "Accounting tags (prebooking: account, VAT code, dimensions) assigned to a purchase invoice.",
-      inputSchema: { id: z.number().int().positive() },
+      inputSchema: input({ id }),
       annotations: READ,
     },
     async ({ id }) => json(await client.getPurchaseTags(id)),
@@ -194,13 +227,16 @@ export const registerPurchasesTools: RegisterTools = (server, client) => {
     "get_suppliers",
     {
       description: "Suppliers, paginated, with optional created/modified date filters.",
-      inputSchema: {
-        page: z.number().int().positive().optional(),
-        created_after: z.string().optional(),
-        created_before: z.string().optional(),
-        modified_after: z.string().optional(),
-        modified_before: z.string().optional(),
-      },
+      inputSchema: input({
+        page: id.optional(),
+        created_after: isoDate.optional().describe("YYYY-MM-DD"),
+        created_before: isoDate.optional().describe("YYYY-MM-DD"),
+        modified_after: isoDate.optional().describe("YYYY-MM-DD"),
+        modified_before: isoDate.optional().describe("YYYY-MM-DD"),
+      }).superRefine((v, ctx) => {
+        checkDateOrder(v.created_after, v.created_before, "created_before", ctx);
+        checkDateOrder(v.modified_after, v.modified_before, "modified_before", ctx);
+      }),
       annotations: READ,
     },
     async ({ page, created_after, created_before, modified_after, modified_before }) =>
@@ -220,7 +256,7 @@ export const registerPurchasesTools: RegisterTools = (server, client) => {
     {
       description:
         "Original Finvoice XML of a purchase invoice (available 12 months from receipt), returned as base64 with content type.",
-      inputSchema: { id: z.number().int().positive() },
+      inputSchema: input({ id }),
       annotations: READ,
     },
     async ({ id }) => json(await client.getPurchaseFinvoice(id)),
@@ -231,7 +267,7 @@ export const registerPurchasesTools: RegisterTools = (server, client) => {
     {
       description:
         "Download a purchase invoice attachment (base64 + content type + filename). Attachment ids come from get_purchase_invoice → Attachments.",
-      inputSchema: { invoice_id: z.number().int().positive(), attachment_id: z.number().int().positive() },
+      inputSchema: input({ invoice_id: id, attachment_id: id }),
       annotations: READ,
     },
     async ({ invoice_id, attachment_id }) => json(await client.getPurchaseAttachment(invoice_id, attachment_id)),
@@ -241,14 +277,10 @@ export const registerPurchasesTools: RegisterTools = (server, client) => {
     "approve_purchase_invoice",
     {
       description: "Approve a purchase invoice in the approval queue, with optional comment." + writeNote,
-      inputSchema: {
-        approval_id: z
-          .number()
-          .int()
-          .positive()
-          .describe("Approval id from the approval queue (PurchaseInvoiceApproval.id)"),
-        comment: z.string().max(200).optional().describe("Max 200 characters"),
-      },
+      inputSchema: input({
+        approval_id: id.describe("Approval id from the approval queue (PurchaseInvoiceApproval.id)"),
+        comment: comment.min(1).optional().describe("Max 200 characters"),
+      }),
       annotations: WRITE,
     },
     async ({ approval_id, comment }) => json(await client.approvePurchaseInvoice(approval_id, comment)),
@@ -258,10 +290,10 @@ export const registerPurchasesTools: RegisterTools = (server, client) => {
     "reject_purchase_invoice",
     {
       description: "Reject a purchase invoice in the approval queue. A reason is mandatory." + writeNote,
-      inputSchema: {
-        approval_id: z.number().int().positive(),
-        comment: z.string().min(1).describe("Reason for rejection"),
-      },
+      inputSchema: input({
+        approval_id: id.describe("Approval id from the approval queue (PurchaseInvoiceApproval.id)"),
+        comment: comment.min(1).describe("Reason for rejection, max 200 characters"),
+      }),
       annotations: WRITE,
     },
     async ({ approval_id, comment }) => json(await client.rejectPurchaseInvoice(approval_id, comment)),
@@ -273,36 +305,36 @@ export const registerPurchasesTools: RegisterTools = (server, client) => {
       description:
         "Set accounting tags (prebooking) on a purchase invoice: delivery date and tag rows with percent or sum, account_code, vatcode_id, description, dimensions." +
         writeNote,
-      inputSchema: {
-        id: z.number().int().positive(),
-        tags_delivery_date: z.string().describe("YYYY-MM-DD"),
+      inputSchema: input({
+        id,
+        tags_delivery_date: isoDate.describe("YYYY-MM-DD"),
         tags: z
           .array(
-            z.object({
-              percent: z
-                .number()
+            z.strictObject({
+              percent: decimal({ min: 0.0001, max: 100, decimals: 4 })
                 .optional()
                 .describe("Percentage of the gross sum being tagged (either percent or sum, not both)"),
-              sum: z.number().optional().describe("Sum being tagged (either percent or sum, not both)"),
-              account_code: z.string().optional(),
-              vatcode_id: z.number().int().optional().describe("Purchase-type VAT code id from get_vatcodes"),
-              description: z.string().optional(),
+              sum: money.optional().describe("Gross sum being tagged (either percent or sum, not both)"),
+              account_code: accountCode.optional(),
+              vatcode_id: id.optional().describe("Purchase-type VAT code id from get_vatcodes"),
+              description: line().optional(),
               dimensions: z
-                .array(z.object({ dimension_type_id: z.number().int(), dimension_id: z.number().int() }))
+                .array(z.strictObject({ dimension_type_id: id, dimension_id: id }))
+                .min(1)
+                .max(20)
                 .optional(),
             }),
           )
-          .min(1),
-      },
+          .min(1)
+          .max(MAX_ROWS),
+      }).superRefine((v, ctx) => {
+        v.tags.forEach((t, i) => checkExactlyOne(t, "percent", "sum", ["tags", i], ctx));
+        const total = v.tags.reduce((s, t) => s + (t.percent ?? 0), 0);
+        if (total > 100.0001) issue(ctx, ["tags"], "percentages add up to more than 100");
+      }),
       annotations: WRITE,
     },
-    async ({ id, tags_delivery_date, tags }) => {
-      tags.forEach((t, i) => {
-        if ((t.percent === undefined) === (t.sum === undefined))
-          throw new Error(`Tag ${i + 1}: give exactly one of percent or sum`);
-      });
-      return json(await client.createPurchaseTags(id, { tags_delivery_date, tags }));
-    },
+    async ({ id, tags_delivery_date, tags }) => json(await client.createPurchaseTags(id, { tags_delivery_date, tags })),
   );
 
   server.registerTool(
@@ -311,51 +343,53 @@ export const registerPurchasesTools: RegisterTools = (server, client) => {
       description:
         "Create a purchase invoice (POST /purchases_api/add, form data). Remember to upload the PDF image with upload_purchase_attachment. Either bank_reference or bank_message is required." +
         writeNote,
-      inputSchema: {
-        purchase_invoice_type_id: z.number().int().describe("1 = invoice, 2 = credit invoice"),
+      inputSchema: input({
+        purchase_invoice_type_id: intCode([1, 2]).describe("1 = invoice, 2 = credit invoice"),
         purchase_supplier_id: z
           .string()
+          .regex(/^\d{1,10}$/, "must be a numeric supplier id")
           .optional()
-          .describe("Supplier id; if empty a new supplier is created (non-EU suppliers must exist beforehand)"),
-        supplier_name: z.string(),
-        supplier_vat_number: z.string().optional(),
-        supplier_business_id: z.string().optional().describe("Y-tunnus"),
-        supplier_country: z.string().optional().describe("ISO 3166 alpha-2, default FI"),
-        invoice_number: z.string().optional(),
-        credited_invoice_no: z.string().optional().describe("Credited invoice number, if credit invoice"),
-        invoice_date: z.string().describe("YYYY-MM-DD"),
-        due_date: z.string().describe("YYYY-MM-DD"),
-        discount_date1: z.string().optional().describe("YYYY-MM-DD"),
-        discount_percent1: z.number().optional(),
-        discount_sum1: z.number().optional(),
-        entry_date: z.string().optional().describe("YYYY-MM-DD"),
-        bank_account: z.string().describe("IBAN"),
-        bank_bic: z.string().describe("BIC/SWIFT"),
-        bank_reference: z.string().optional(),
-        bank_message: z.string().optional(),
-        total_net: z.number().optional().describe("Max 2 decimals"),
-        total_gross: z.number().describe("Max 2 decimals"),
-        currency: z.string().optional().describe("ISO 4217, default EUR"),
-        order_number: z.string().optional(),
-        your_reference: z.string().optional(),
-        our_reference: z.string().optional(),
-        terms_of_payment: z.string().optional(),
-        payable_account_code: z.number().optional().describe("e.g. 2780"),
-      },
+          .describe("Supplier id; if omitted a new supplier is created (non-EU suppliers must exist beforehand)"),
+        supplier_name: requiredLine(),
+        supplier_vat_number: identifier(20).optional(),
+        supplier_business_id: identifier(20).optional().describe("Y-tunnus"),
+        supplier_country: countryCode.optional().describe("ISO 3166 alpha-2, default FI"),
+        invoice_number: identifier(40).optional(),
+        credited_invoice_no: identifier(40).optional().describe("Credited invoice number, if credit invoice"),
+        invoice_date: isoDate.describe("YYYY-MM-DD"),
+        due_date: isoDate.describe("YYYY-MM-DD"),
+        discount_date1: isoDate.optional().describe("YYYY-MM-DD"),
+        discount_percent1: percent.optional(),
+        discount_sum1: positiveMoney.optional(),
+        entry_date: isoDate.optional().describe("YYYY-MM-DD"),
+        bank_account: iban.describe("IBAN without spaces"),
+        bank_bic: bic.describe("BIC/SWIFT"),
+        bank_reference: bankReference.optional(),
+        bank_message: requiredLine(140).optional(),
+        total_net: money.optional().describe("Max 2 decimals"),
+        total_gross: money.describe("Max 2 decimals"),
+        currency: currencyCode.optional().describe("ISO 4217, default EUR"),
+        order_number: line().optional(),
+        your_reference: line().optional(),
+        our_reference: line().optional(),
+        terms_of_payment: line().optional(),
+        payable_account_code: accountNumber.optional().describe("e.g. 2780"),
+      }).superRefine((v, ctx) => {
+        if (v.bank_reference === undefined && v.bank_message === undefined)
+          issue(ctx, ["bank_reference"], "Either bank_reference or bank_message is required");
+        if (v.credited_invoice_no !== undefined && v.purchase_invoice_type_id !== 2)
+          issue(ctx, ["credited_invoice_no"], "is only for credit invoices (purchase_invoice_type_id 2)");
+      }),
       annotations: WRITE,
     },
-    async (fields) => {
-      if (!fields.bank_reference && !fields.bank_message)
-        throw new Error("Either bank_reference or bank_message is required");
-      return json(await client.addPurchaseInvoice(fields));
-    },
+    async (fields) => json(await client.addPurchaseInvoice(fields)),
   );
 
   server.registerTool(
     "upload_purchase_attachment",
     {
       description: "Attach a PDF to a purchase invoice." + writeNote,
-      inputSchema: { id: z.number().int().positive(), ...fileArgs },
+      inputSchema: input({ id, ...fileArgs(["application/pdf"]) }).superRefine(checkFile),
       annotations: WRITE,
     },
     async ({ id, file_base64, filename, mime_type }) =>
@@ -368,13 +402,13 @@ export const registerPurchasesTools: RegisterTools = (server, client) => {
       description:
         "Record a manual payment on a purchase invoice (requires accounting rights). account_code defaults to 199999 (clearing)." +
         writeNote,
-      inputSchema: {
-        purchase_invoice_id: z.number().int().positive(),
-        sum: z.number(),
-        payment_date: z.string().describe("YYYY-MM-DD"),
-        description: z.string().optional(),
-        account_code: z.string().optional(),
-      },
+      inputSchema: input({
+        purchase_invoice_id: id,
+        sum: money.describe("Max 2 decimals"),
+        payment_date: isoDate.describe("YYYY-MM-DD"),
+        description: line().optional(),
+        account_code: accountCode.optional(),
+      }),
       annotations: WRITE,
     },
     async (args) => json(await client.addPurchasePayment(args)),

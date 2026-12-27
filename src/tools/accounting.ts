@@ -1,29 +1,75 @@
 /** accounting_api: periods, accounts, ledger, statements (journal entries) and budgets. */
 import { z } from "zod";
-import { type RegisterTools, READ, WRITE, json, fileArgs, decodeFile, amount, idLike, writeNoteFor } from "./shared.js";
+import { type RegisterTools, READ, WRITE, json, input, decodeFile, amount, idLike, writeNoteFor } from "./shared.js";
+import {
+  MAX_ROWS,
+  accountCode,
+  accountList,
+  accountNumber,
+  checkDateOrder,
+  checkExactlyOne,
+  checkFile,
+  dimensionCode,
+  dimensionFilter,
+  fileArgs,
+  id,
+  isoDate,
+  issue,
+  line,
+  money,
+  nonNegativeMoney,
+  requiredLine,
+  seriesCode,
+  seriesId,
+} from "../validation.js";
 
-const monthSchema = z.array(
-  z.object({
-    month: z.number().int().min(1).max(12).describe("Period month number (1 = first month of the accounting period)"),
-    sum: z.number(),
-  }),
-);
-const budgetAccounts = z.array(
-  z.object({
-    code: z.string().describe("Account code"),
-    period_total_sum: z.number().optional().describe("Total for the period, distributed evenly across months"),
-    months: monthSchema.optional(),
-    dimensions: z
-      .array(
-        z.object({
-          dimension_id: z.number().int(),
-          period_total_sum: z.number().optional(),
-          months: monthSchema.optional(),
-        }),
-      )
-      .optional(),
-  }),
-);
+/** get_ledger_all stops here rather than follow a page count without end (500 rows per page). */
+export const MAX_LEDGER_PAGES = 400;
+
+const monthSchema = z
+  .array(
+    z.strictObject({
+      month: z.number().int().min(1).max(12).describe("Period month number (1 = first month of the accounting period)"),
+      sum: money,
+    }),
+  )
+  .min(1)
+  .max(12);
+const budgetAccounts = z
+  .array(
+    z.strictObject({
+      code: accountCode.describe("Account code"),
+      period_total_sum: money.optional().describe("Total for the period, distributed evenly across months"),
+      months: monthSchema.optional(),
+      dimensions: z
+        .array(
+          z.strictObject({
+            dimension_id: id,
+            period_total_sum: money.optional(),
+            months: monthSchema.optional(),
+          }),
+        )
+        .min(1)
+        .max(MAX_ROWS)
+        .optional(),
+    }),
+  )
+  .min(1)
+  .max(MAX_ROWS);
+
+const ledgerFilters = {
+  start_date: isoDate.describe("YYYY-MM-DD"),
+  end_date: isoDate.describe("YYYY-MM-DD"),
+  accounts: accountList.optional().describe("Comma-separated account codes"),
+  series: seriesId
+    .optional()
+    .describe(
+      "Journal series id, e.g. 1=GL, 2=IN (sales), 3=PU (purchases), 5=PJ (payroll). Ids can differ per company; each returned row shows its series code.",
+    ),
+  dimensions: dimensionFilter.optional().describe("Dimension filter, e.g. 'dim1:100' or 'dim1:100/dim2:200'"),
+};
+const checkLedgerRange = (v: { start_date: string; end_date: string }, ctx: z.RefinementCtx) =>
+  checkDateOrder(v.start_date, v.end_date, "end_date", ctx);
 
 // Shape of a ledger page, as far as get_ledger_all needs it.
 const ledgerPage = z.looseObject({
@@ -38,7 +84,7 @@ export const registerAccountingTools: RegisterTools = (server, client) => {
     "get_periods",
     {
       description: "List all accounting periods with their ids, names and start/end dates.",
-      inputSchema: {},
+      inputSchema: input({}),
       annotations: READ,
     },
     async () => json(await client.getPeriods()),
@@ -49,7 +95,7 @@ export const registerAccountingTools: RegisterTools = (server, client) => {
     {
       description:
         "Lock dates for accounting, sales invoices and purchase invoices. Entries on or before these dates cannot be modified.",
-      inputSchema: {},
+      inputSchema: input({}),
       annotations: READ,
     },
     async () => json(await client.getLockingPeriods()),
@@ -59,10 +105,10 @@ export const registerAccountingTools: RegisterTools = (server, client) => {
     "get_opening_balances",
     {
       description: "Opening balances for an accounting period, optionally filtered by account codes.",
-      inputSchema: {
-        period_id: z.number().int().positive().describe("Accounting period id (from get_periods)"),
-        accounts: z.string().optional().describe("Comma-separated account codes, e.g. '1900,1910'"),
-      },
+      inputSchema: input({
+        period_id: id.describe("Accounting period id (from get_periods)"),
+        accounts: accountList.optional().describe("Comma-separated account codes, e.g. '1900,1910'"),
+      }),
       annotations: READ,
     },
     async ({ period_id, accounts }) => json(await client.getOpeningBalances(period_id, accounts)),
@@ -73,9 +119,9 @@ export const registerAccountingTools: RegisterTools = (server, client) => {
     {
       description:
         "Chart of accounts: code, names (fi/sv/en), default VAT code and active status. Omit accounts to get all (~1000 rows).",
-      inputSchema: {
-        accounts: z.string().optional().describe("Comma-separated account codes to filter, e.g. '1900,1910'"),
-      },
+      inputSchema: input({
+        accounts: accountList.optional().describe("Comma-separated account codes to filter, e.g. '1900,1910'"),
+      }),
       annotations: READ,
     },
     async ({ accounts }) => json(await client.getAccounts(accounts)),
@@ -85,7 +131,7 @@ export const registerAccountingTools: RegisterTools = (server, client) => {
     "get_vatcodes",
     {
       description: "All VAT codes with id, name, percent and type (sales/purchases). Use ids when creating statements.",
-      inputSchema: {},
+      inputSchema: input({}),
       annotations: READ,
     },
     async () => json(await client.getVatCodes()),
@@ -96,11 +142,11 @@ export const registerAccountingTools: RegisterTools = (server, client) => {
     {
       description:
         "Debit/credit sums and balance of one account at a date, optionally filtered by dimension. Note: sums cover the current period's postings; opening balances must be posted separately.",
-      inputSchema: {
-        account: z.number().int().positive().describe("Account number, e.g. 1910"),
-        date: z.string().describe("YYYY-MM-DD"),
-        dimensions: z.string().optional().describe("Dimension filter, e.g. 'dim1:100'"),
-      },
+      inputSchema: input({
+        account: accountNumber.describe("Account number, e.g. 1910"),
+        date: isoDate.describe("YYYY-MM-DD"),
+        dimensions: dimensionFilter.optional().describe("Dimension filter, e.g. 'dim1:100'"),
+      }),
       annotations: READ,
     },
     async ({ account, date, dimensions }) => json(await client.getAccountBalance(account, date, dimensions)),
@@ -111,20 +157,11 @@ export const registerAccountingTools: RegisterTools = (server, client) => {
     {
       description:
         "Paginated ledger rows for a date range (max 500 per page), with statement id, account, debit/credit, VAT code, series, opening/closing balance and links to source invoices. Filter by accounts, series or dimension.",
-      inputSchema: {
-        start_date: z.string().describe("YYYY-MM-DD"),
-        end_date: z.string().describe("YYYY-MM-DD"),
-        accounts: z.string().optional().describe("Comma-separated account codes"),
-        series: z
-          .string()
-          .optional()
-          .describe(
-            "Journal series id, e.g. 1=GL, 2=IN (sales), 3=PU (purchases), 5=PJ (payroll). Ids can differ per company; each returned row shows its series code.",
-          ),
-        dimensions: z.string().optional().describe("Dimension filter, e.g. 'dim1:100'"),
-        page: z.number().int().positive().optional().default(1),
+      inputSchema: input({
+        ...ledgerFilters,
+        page: z.number().int().min(1).max(100_000).optional().default(1),
         limit: z.number().int().min(1).max(500).optional().default(100),
-      },
+      }).superRefine(checkLedgerRange),
       annotations: READ,
     },
     async ({ start_date, end_date, accounts, series, dimensions, page, limit }) =>
@@ -138,18 +175,14 @@ export const registerAccountingTools: RegisterTools = (server, client) => {
     {
       description:
         "Fetch ALL ledger rows for a date range by paging through every page (500 per page). Returns rows plus a per-account summary (debit, credit, net, row count). Prefer this over get_ledger for whole-period analysis.",
-      inputSchema: {
-        start_date: z.string().describe("YYYY-MM-DD"),
-        end_date: z.string().describe("YYYY-MM-DD"),
-        accounts: z.string().optional().describe("Comma-separated account codes"),
-        series: z.string().optional().describe("Journal series id filter"),
-        dimensions: z.string().optional(),
+      inputSchema: input({
+        ...ledgerFilters,
         include_rows: z
           .boolean()
           .optional()
           .default(true)
           .describe("false returns only the per-account summary (much smaller)"),
-      },
+      }).superRefine(checkLedgerRange),
       annotations: READ,
     },
     async ({ start_date, end_date, accounts, series, dimensions, include_rows }) => {
@@ -169,19 +202,26 @@ export const registerAccountingTools: RegisterTools = (server, client) => {
           }),
         );
         pages = r.pagination?.pagesCount ?? 1;
+        if (pages > MAX_LEDGER_PAGES)
+          throw new Error(
+            `The ledger for this range has ${pages} pages of 500 rows, more than get_ledger_all fetches at once (${MAX_LEDGER_PAGES}). Narrow the date range or filter by account.`,
+          );
         rows.push(...r.data);
         page++;
       } while (page <= pages);
-      const summary: Record<string, { debit: number; credit: number; net: number; rows: number }> = {};
+      // A Map, not an object: the account comes from the response, and a key like "__proto__"
+      // must stay a key rather than reach Object.prototype.
+      const summary = new Map<string, { debit: number; credit: number; net: number; rows: number }>();
       for (const r of rows) {
         const k = String(r.account);
-        summary[k] ??= { debit: 0, credit: 0, net: 0, rows: 0 };
-        summary[k].debit += r.debit;
-        summary[k].credit += r.credit;
-        summary[k].net += r.debit - r.credit;
-        summary[k].rows++;
+        const s = summary.get(k) ?? { debit: 0, credit: 0, net: 0, rows: 0 };
+        s.debit += r.debit;
+        s.credit += r.credit;
+        s.net += r.debit - r.credit;
+        s.rows++;
+        summary.set(k, s);
       }
-      for (const s of Object.values(summary)) {
+      for (const s of summary.values()) {
         s.debit = +s.debit.toFixed(2);
         s.credit = +s.credit.toFixed(2);
         s.net = +s.net.toFixed(2);
@@ -189,7 +229,7 @@ export const registerAccountingTools: RegisterTools = (server, client) => {
       return json({
         total_rows: rows.length,
         pages_fetched: pages,
-        summary_by_account: summary,
+        summary_by_account: Object.fromEntries(summary),
         rows: include_rows ? rows : undefined,
       });
     },
@@ -201,56 +241,52 @@ export const registerAccountingTools: RegisterTools = (server, client) => {
       description:
         "Create an accounting statement (journal entry). Debits must equal credits; each row has either debit or credit. Returns the new statement id and number." +
         writeNote,
-      inputSchema: {
-        entry_date: z.string().optional().describe("YYYY-MM-DD (defaults to today)"),
-        series_code: z
-          .string()
-          .optional()
-          .describe("CA, GL, GL2–GL6, PU. Defaults to GL. PU requires purchase_invoice_id."),
-        description: z.string().optional(),
-        purchase_invoice_id: z.number().int().optional(),
+      inputSchema: input({
+        entry_date: isoDate.optional().describe("YYYY-MM-DD (defaults to today)"),
+        series_code: seriesCode.optional().describe("Defaults to GL. PU requires purchase_invoice_id."),
+        description: line().optional(),
+        purchase_invoice_id: id.optional().describe("Only with series_code PU"),
         rows: z
           .array(
-            z.object({
-              account: z.number().int(),
-              debit: z.number().optional(),
-              credit: z.number().optional(),
-              description: z.string().optional(),
-              vatcode_id: z.number().int().optional().describe("VAT code id (from get_vatcodes)"),
+            z.strictObject({
+              account: accountNumber,
+              debit: nonNegativeMoney.optional(),
+              credit: nonNegativeMoney.optional(),
+              description: line().optional(),
+              vatcode_id: id.optional().describe("VAT code id (from get_vatcodes)"),
               dimensions: z
-                .record(z.string(), z.string())
+                .record(z.string().regex(/^\d{1,6}$/, "must be a dimension type id"), dimensionCode)
                 .optional()
                 .describe('Dimension codes keyed by dimension type id, e.g. {"1": "100"}'),
-              accrual_start: z.string().optional(),
-              accrual_count: z.number().int().optional(),
+              accrual_start: isoDate.optional().describe("YYYY-MM-DD"),
+              accrual_count: z.number().int().min(1).max(600).optional(),
             }),
           )
-          .min(2),
-      },
+          .min(2)
+          .max(MAX_ROWS),
+      }).superRefine((v, ctx) => {
+        // Validate before touching the ledger — a clear local error beats a server-side rejection.
+        const cents = (n: number | undefined) => Math.round((n ?? 0) * 100);
+        let debits = 0,
+          credits = 0;
+        v.rows.forEach((r, i) => {
+          checkExactlyOne(r, "debit", "credit", ["rows", i], ctx);
+          debits += cents(r.debit);
+          credits += cents(r.credit);
+        });
+        if (debits !== credits)
+          issue(
+            ctx,
+            ["rows"],
+            `Statement does not balance: debits ${(debits / 100).toFixed(2)} ≠ credits ${(credits / 100).toFixed(2)}`,
+          );
+        if ((v.series_code === "PU") !== (v.purchase_invoice_id !== undefined))
+          issue(ctx, ["purchase_invoice_id"], "series_code PU and purchase_invoice_id must be given together");
+      }),
       annotations: WRITE,
     },
-    async ({ entry_date, series_code, description, purchase_invoice_id, rows }) => {
-      // Validate before touching the ledger — a clear local error beats a server-side rejection.
-      const cents = (n: number | undefined) => Math.round((n ?? 0) * 100);
-      let debits = 0,
-        credits = 0;
-      rows.forEach((r, i) => {
-        for (const v of [r.debit, r.credit]) {
-          if (v !== undefined && Math.abs(v * 100 - Math.round(v * 100)) > 1e-6)
-            throw new Error(`Row ${i + 1}: amounts can have at most 2 decimals`);
-        }
-        if ((r.debit === undefined) === (r.credit === undefined))
-          throw new Error(`Row ${i + 1}: provide exactly one of debit or credit`);
-        debits += cents(r.debit);
-        credits += cents(r.credit);
-      });
-      if (debits !== credits)
-        throw new Error(
-          `Statement does not balance: debits ${(debits / 100).toFixed(2)} ≠ credits ${(credits / 100).toFixed(2)}`,
-        );
-      if (series_code === "PU" && purchase_invoice_id === undefined)
-        throw new Error("purchase_invoice_id is required when series_code is PU");
-      return json(
+    async ({ entry_date, series_code, description, purchase_invoice_id, rows }) =>
+      json(
         await client.addStatement({
           entryDate: entry_date,
           seriesCode: series_code,
@@ -267,15 +303,17 @@ export const registerAccountingTools: RegisterTools = (server, client) => {
             accrualCount: r.accrual_count,
           })),
         }),
-      );
-    },
+      ),
   );
 
   server.registerTool(
     "upload_statement_attachment",
     {
       description: "Attach a file (PDF, JPEG, PNG) to an existing accounting statement." + writeNote,
-      inputSchema: { statement_id: z.number().int().positive(), ...fileArgs },
+      inputSchema: input({
+        statement_id: id,
+        ...fileArgs(["application/pdf", "image/jpeg", "image/png"]),
+      }).superRefine(checkFile),
       annotations: WRITE,
     },
     async ({ statement_id, file_base64, filename, mime_type }) =>
@@ -286,7 +324,7 @@ export const registerAccountingTools: RegisterTools = (server, client) => {
     "get_budgets",
     {
       description: "All budgets, optionally for one accounting period, with monthly breakdowns.",
-      inputSchema: { accounting_period_id: z.number().int().positive().optional() },
+      inputSchema: input({ accounting_period_id: id.optional() }),
       annotations: READ,
     },
     async ({ accounting_period_id }) => json(await client.getBudgets(accounting_period_id)),
@@ -298,7 +336,7 @@ export const registerAccountingTools: RegisterTools = (server, client) => {
       description:
         "Create a budget for an accounting period (period_total_sum or per-month values, optional dimension breakdowns)." +
         writeNote,
-      inputSchema: { name: z.string(), accounting_period_id: z.number().int().positive(), accounts: budgetAccounts },
+      inputSchema: input({ name: requiredLine(), accounting_period_id: id, accounts: budgetAccounts }),
       annotations: WRITE,
     },
     async ({ name, accounting_period_id, accounts }) =>
@@ -309,12 +347,12 @@ export const registerAccountingTools: RegisterTools = (server, client) => {
     "update_budget",
     {
       description: "Replace a budget. Include ALL accounts and months — anything omitted is cleared." + writeNote,
-      inputSchema: {
-        budget_id: z.number().int().positive(),
-        name: z.string(),
-        accounting_period_id: z.number().int().positive(),
+      inputSchema: input({
+        budget_id: id,
+        name: requiredLine(),
+        accounting_period_id: id,
         accounts: budgetAccounts,
-      },
+      }),
       annotations: WRITE,
     },
     async ({ budget_id, name, accounting_period_id, accounts }) =>

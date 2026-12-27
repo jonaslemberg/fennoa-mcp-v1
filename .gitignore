@@ -5,3 +5,4 @@ dist/
 *.mcpb
 .DS_Store
 build/
+coverage/

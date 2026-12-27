@@ -7,6 +7,11 @@ ENV_FILE="${FENNOA_ENV_FILE:-$HOME/.config/fennoa/env}"
 # Read FENNOA_* KEY=VALUE lines as plain text. The file is deliberately not sourced:
 # an API key containing $, # or a space must arrive unchanged, and nothing in it is executed.
 if [[ -f "$ENV_FILE" ]]; then
+  # The file holds an API key. Say so when other users of this computer can read or change it.
+  listing="$(ls -lnL "$ENV_FILE")"
+  if [[ "${listing:4:6}" != "------" ]]; then
+    echo "fennoa-mcp: warning: $ENV_FILE is accessible to other users (${listing:0:10}). Run: chmod 600 \"$ENV_FILE\"" >&2
+  fi
   assignment='^[[:space:]]*(export[[:space:]]+)?(FENNOA_[A-Z_]+)=(.*)$'
   quoted='^"(.*)"$|^'"'"'(.*)'"'"'$'
   while IFS= read -r line || [[ -n "$line" ]]; do

@@ -42,8 +42,17 @@ Once the server is connected, requests like these work without further setup:
   (auditor) role cannot write even when the flag is set.
 - **Tools are annotated.** All `get_*` tools carry `readOnlyHint: true` and all write tools
   `destructiveHint: true`, so MCP clients can ask for confirmation before a write.
-- **Journal entries are validated locally.** `add_statement` rejects an entry whose debits and
-  credits do not balance before it reaches Fennoa.
+- **Every input is validated before anything is sent.** Each tool has a closed schema: unknown
+  arguments are refused, dates must be real calendar dates, amounts are limited to two decimals,
+  IBANs must pass their check digits, country and currency codes must be on the ISO lists, text
+  has length limits and may not carry control characters. See [Input validation](#input-validation).
+- **Credentials go to Fennoa only.** The server refuses to start if `FENNOA_BASE_URL` is anything
+  but `https` on `fennoa.com` or one of its subdomains (a loopback address is allowed for the
+  tests). Redirects are never followed.
+- **Returned data is treated as untrusted.** Supplier names, invoice texts and comments are written
+  by outside parties and can contain text aimed at the assistant. The server tells the client so
+  in its instructions, but the real controls are the write switch and your own review: keep
+  writes off unless you need them, and read what a write tool is about to send.
 - **Credentials stay out of client config.** The launcher reads them from a private file, so no
   secret lands in `~/.claude.json` or shell history.
 
@@ -71,10 +80,11 @@ mkdir -p ~/.config/fennoa && cp .env.example ~/.config/fennoa/env && chmod 600 ~
 FENNOA_API_USER=your_api_user_here
 FENNOA_API_KEY=your_api_key_here
 # FENNOA_ALLOW_WRITES=1      # enable the write tools (off by default)
-# FENNOA_BASE_URL=https://app.fennoa.com
+# FENNOA_BASE_URL=https://app.fennoa.com   # only https on fennoa.com is accepted
 ```
 
-Values are read literally, so the key needs no quoting. The file is parsed, never executed.
+Values are read literally, so the key needs no quoting. The file is parsed, never executed. The
+launcher warns if the file can be read by other users of the computer.
 
 ### Claude Code
 
@@ -121,32 +131,69 @@ Most tools map one-to-one to a Fennoa endpoint. The two in bold are aggregates b
 `get_open_purchase_invoices` inspects the newest purchase invoices and totals what is unpaid and
 overdue.
 
+## Input validation
+
+The rules live in `src/validation.ts` and follow the
+[Fennoa API v1 documentation](https://tietopankki.fennoa.com/api-v1-documentation). Where the docs
+state no limit, a local cap applies.
+
+| Kind of value | Rule |
+|---|---|
+| Unknown arguments | refused, at every level of nesting |
+| Ids | whole numbers from 1 to 2 147 483 647 |
+| Dates | real calendar dates `YYYY-MM-DD`; date-times `YYYY-MM-DD HH:MM:SS` (or with `T`); ranges must not end before they start |
+| Money | at most 2 decimals, at most ±999 999 999.99; statement rows may not be negative |
+| Percentages | 0 to 100 |
+| Account codes and id lists | digits only, comma-separated, at most 200 entries |
+| Dimension filters | `dim1:100`, several joined with `/` |
+| Text | single-line fields max 255 characters, multi-line max 1000, unless Fennoa documents another limit (approval comment 200, `notes_before` 500, `notes_fixed_width` 8000, payment description 1000); no control characters, no leading or trailing whitespace |
+| Country, currency | ISO 3166-1 alpha-2 and ISO 4217, in capitals |
+| IBAN, BIC | IBAN without spaces with valid check digits; BIC of 8 or 11 characters |
+| Enumerations | series codes, delivery methods, locales, tax classes, invoice types: only the documented values |
+| Uploads | PDF everywhere, also JPEG and PNG on statements; max 10 MB; the extension and the first bytes must match the declared type; filename without path separators |
+| Finvoice XML | max 5 MB, must be a Finvoice document, no entity declarations, no document type other than `Finvoice.dtd` |
+
+Cross-field rules are checked too: a statement must balance and each row has exactly one of debit
+or credit; `PU` series and `purchase_invoice_id` go together; a purchase invoice needs a bank
+reference or a message; delivery by email needs an email address; `send_sales_invoice` refuses
+address overrides that Fennoa would silently ignore.
+
+The HTTP client repeats the checks that decide where a request goes (ids, dates, lists and free
+text in URL paths, field names in bodies), so code that calls the client directly cannot build a
+request the tools would have refused.
+
+If Fennoa accepts a value that a rule here refuses, the rule is wrong: please open an issue.
+
 ## Project layout
 
 ```
-src/index.ts           entry point: reads config, registers the tool modules, serves over stdio
+src/index.ts           entry point: reads config and serves over stdio
+src/server.ts          builds the MCP server from the tool modules
 src/fennoa-client.ts   HTTP client: auth, URL building, error handling, the write gate
+src/validation.ts      input validation rules shared by every tool
 src/tools/*.ts         one file per Fennoa module, each registering its tools
 bin/fennoa-mcp.sh      launcher that loads credentials from a private env file
 mcpb/manifest.json     Claude Desktop extension manifest
 scripts/build-mcpb.sh  assembles and packs the extension
-test/e2e.mjs           end-to-end tests against a fake Fennoa server
+test/*.test.mjs        unit and end-to-end tests against a fake Fennoa server
 ```
 
 ## Development
 
 ```bash
-npm test          # builds, then runs the end-to-end suite against a fake Fennoa server
+npm test          # builds, runs every test, fails below 100 % coverage
+npm run test:quick  # the same tests without the coverage report
 npm run format    # prettier
 npm run dev       # run from source with tsx
 npm run bundle    # build the Claude Desktop extension
 ```
 
-The tests start a local HTTP server that mimics Fennoa's responses and drive the real MCP server
-over stdio, so they need no Fennoa account and never touch real data. They cover authentication
-errors, URL encoding, journal-entry validation, attachment upload, document download and the write
-gate; they do not exercise every one of the 51 tools. All read tools have additionally been run
-against a live Fennoa account.
+The tests start a local HTTP server that mimics Fennoa's responses, so they need no Fennoa account
+and never touch real data. For each of the 51 tools they check the exact request a valid call
+sends and a list of inputs that must be refused with nothing sent; they also cover the client's
+error handling, the write gate, the launcher script, and the built server as a real process over
+stdio. `npm test` and CI fail unless line, branch, function and statement coverage of `src/` are
+all 100 %. All read tools have additionally been run against a live Fennoa account.
 
 ## Fennoa API notes
 
@@ -159,6 +206,10 @@ Verified against a live Fennoa account in autumn 2026:
 - Form-encoded endpoints take 1-based arrays: `row[1][account]=1910`.
 - Document endpoints (PDF, Finvoice XML, attachments) send an unreliable `Content-Type`, and
   sometimes a JSON wrapper around base64 content. The client decides from the body.
+- The purchase list and unbooked filters want date-times in full (`YYYY-MM-DD HH:MM:SS`) and
+  answer 400 to a bare date; the client fills in the time.
+- The account filter of `opening_balances` is written `accounts:1900,1910`; without the prefix
+  Fennoa ignores it and returns every account.
 - `account_balance` sums cover the open period's postings only; opening balances are separate.
 - The deprecated `set_tags` endpoint is not exposed; use `create_purchase_tags`.
 - Docs: https://tietopankki.fennoa.com/api-v1-documentation
