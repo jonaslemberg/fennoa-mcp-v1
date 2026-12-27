@@ -1,0 +1,11 @@
+{
+  "name": "fennoa-mcp-packer",
+  "private": true,
+  "description": "The tool that packs the Claude Desktop extension, locked separately so that it stays out of the server's own dependencies.",
+  "dependencies": {
+    "@anthropic-ai/mcpb": "2.1.2"
+  },
+  "overrides": {
+    "tmp": "^0.2.6"
+  }
+}

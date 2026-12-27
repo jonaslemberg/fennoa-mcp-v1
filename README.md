@@ -53,6 +53,9 @@ Once the server is connected, requests like these work without further setup:
   by outside parties and can contain text aimed at the assistant. The server tells the client so
   in its instructions, but the real controls are the write switch and your own review: keep
   writes off unless you need them, and read what a write tool is about to send.
+- **Every write is logged.** Before a write is sent, and again when Fennoa has answered, a line is
+  added to a private log on your computer: time, API user, endpoint, the fields sent and the
+  outcome. A write that cannot be logged is not sent. See [Audit log](#audit-log).
 - **Credentials stay out of client config.** The launcher reads them from a private file, so no
   secret lands in `~/.claude.json` or shell history.
 
@@ -85,6 +88,17 @@ FENNOA_API_KEY=your_api_key_here
 
 Values are read literally, so the key needs no quoting. The file is parsed, never executed. The
 launcher warns if the file can be read by other users of the computer.
+
+### Audit log
+
+Writes are recorded in `~/.config/fennoa/audit.jsonl`, one JSON object per line, in a file only
+you can read. Each write produces a `request` line before it is sent and a `result` line with the
+outcome, linked by `id`. Reads are not logged. Text longer than 300 characters and uploaded files
+are recorded as their size and SHA-256, not their content. The API key is never written.
+
+Set `FENNOA_AUDIT_LOG` to another absolute path to move the log, or to `off` to switch it off.
+The log holds the accounting data you sent, including any personal data in it; it is yours to
+keep, rotate or delete.
 
 ### Claude Code
 
@@ -175,6 +189,7 @@ src/tools/*.ts         one file per Fennoa module, each registering its tools
 bin/fennoa-mcp.sh      launcher that loads credentials from a private env file
 mcpb/manifest.json     Claude Desktop extension manifest
 scripts/build-mcpb.sh  assembles and packs the extension
+tools/mcpb-packer/     the packing tool, pinned by its own lockfile
 test/*.test.mjs        unit and end-to-end tests against a fake Fennoa server
 ```
 

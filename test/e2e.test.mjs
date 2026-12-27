@@ -12,8 +12,10 @@ import { startFake, API_KEY, API_USER, AUTH } from "./helpers.mjs";
 const ROOT = new URL("..", import.meta.url).pathname;
 const LAUNCHER = join(ROOT, "bin/fennoa-mcp.sh");
 // Only what a child needs; coverage collection is passed on so that the entry point is measured too.
+// The audit log is pointed into the test folder so that no test can write to the real one.
 const baseEnv = () => ({
   PATH: process.env.PATH,
+  FENNOA_AUDIT_LOG: join(dir, "audit.jsonl"),
   ...(process.env.NODE_V8_COVERAGE ? { NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE } : {}),
 });
 
@@ -146,6 +148,16 @@ test("the launcher reads the env file as text: nothing in it is executed or rein
     assert.equal(stderr(), "", "no warning for a private file");
   });
   assert.equal(existsSync(marker), false, "nothing from the env file was executed");
+  const log = readFileSync(join(dir, "audit.jsonl"), "utf8");
+  const [request, result] = log
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  assert.deepEqual(
+    [request.event, request.method, request.path, result.outcome],
+    ["request", "POST", "/sales_api/do/approve/1", "ok"],
+  );
+  assert.equal(log.includes("k$HOME"), false, "the key is not in the audit log");
 });
 
 test("the launcher warns when the env file is open to other users, and the last line needs no newline", async () => {
@@ -180,7 +192,12 @@ test("the launcher without an env file falls back to the environment, and says w
     `FENNOA_API_USER=${API_USER}\nFENNOA_API_KEY=${API_KEY}\nFENNOA_BASE_URL=${fake.base}\n`,
     { mode: 0o600 },
   );
-  await withServer(LAUNCHER, [], { HOME: home }, async (mcp) => {
+  // With no FENNOA_AUDIT_LOG the log goes next to the credentials.
+  writeFileSync(join(home, ".config/fennoa/env"), "FENNOA_ALLOW_WRITES=1\n", { flag: "a" });
+  await withServer(LAUNCHER, [], { HOME: home, FENNOA_AUDIT_LOG: "" }, async (mcp) => {
     assert.ok(!(await mcp.callTool({ name: "get_periods", arguments: {} })).isError);
+    assert.equal(existsSync(join(home, ".config/fennoa/audit.jsonl")), false);
+    assert.ok(!(await mcp.callTool({ name: "approve_sales_invoice", arguments: { id: 1 } })).isError);
+    assert.equal(readFileSync(join(home, ".config/fennoa/audit.jsonl"), "utf8").trim().split("\n").length, 2);
   });
 });

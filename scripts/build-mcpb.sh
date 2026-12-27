@@ -21,4 +21,8 @@ node -e '
 ' "$STAGE"
 
 (cd "$STAGE" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
-npx --yes @anthropic-ai/mcpb@2.1.2 pack "$STAGE" "$ROOT/fennoa-mcp-v1.mcpb"
+# The packer is installed from its own lockfile, so every package it brings is pinned and
+# verified by hash, and none of its install scripts run.
+PACKER="$ROOT/tools/mcpb-packer"
+(cd "$PACKER" && npm ci --ignore-scripts --no-audit --no-fund)
+"$PACKER/node_modules/.bin/mcpb" pack "$STAGE" "$ROOT/fennoa-mcp-v1.mcpb"

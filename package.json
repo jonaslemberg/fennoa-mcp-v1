@@ -1,6 +1,6 @@
 {
   "name": "fennoa-mcp-v1",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "MCP server for the Fennoa accounting API v1: accounting, purchases, sales, customers and dimensions",
   "type": "module",
   "main": "dist/index.js",
