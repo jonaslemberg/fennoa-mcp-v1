@@ -9,6 +9,7 @@
  *   FENNOA_API_USER       – required (Fennoa "API-käyttäjä")
  *   FENNOA_API_KEY        – required (Fennoa "API-avain")
  *   FENNOA_BASE_URL       – optional, default https://app.fennoa.com; must be https on fennoa.com
+ *   FENNOA_AUDIT_LOG      – optional, where writes are logged; default ~/.config/fennoa/audit.jsonl, "off" disables
  *   FENNOA_ALLOW_WRITES   – optional, "1" or "true" enables the write tools (default: reads only)
  */
 
