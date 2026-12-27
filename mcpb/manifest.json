@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "fennoa-mcp",
   "display_name": "Fennoa",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "Fennoa-kirjanpito Claudessa: pääkirja, osto- ja myyntilaskut, esitiliöinnit ja tositteet.",
   "long_description": "Fennoa API v1 -rajapinnan työkalut Claudelle: kirjanpito (pääkirja, saldot, tositteet), ostolaskut (hyväksyntä, esitiliöinti), myyntilaskut, asiakkaat ja laskentakohteet. Kirjoittavat toiminnot ovat oletuksena pois päältä, ja ne otetaan käyttöön erillisellä asetuksella.",
   "author": {
