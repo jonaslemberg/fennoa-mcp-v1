@@ -32,7 +32,7 @@ Once the server is connected, requests like these work without further setup:
 - **Works where you work.** A launcher for Claude Code, a one-click extension for Claude Desktop,
   and plain stdio for any other MCP client.
 - **Tested end to end.** The test suite drives the server over MCP against a mock Fennoa API, and
-  runs in CI on Node 20 and 22.
+  runs in CI on Node 22, 24 and 26.
 
 ## Safety model
 
@@ -61,7 +61,7 @@ Once the server is connected, requests like these work without further setup:
 
 ## Setup
 
-Requires Node.js 20 or newer. The launcher script needs bash (macOS, Linux, WSL).
+Requires Node.js 22 or newer. The launcher script needs bash (macOS, Linux, WSL).
 
 ```bash
 git clone https://github.com/jonaslemberg/fennoa-mcp-v1.git
